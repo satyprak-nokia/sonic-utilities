@@ -167,10 +167,10 @@ Regional Root        Address  0064.b86a.97e2.4e9c
 Operational          Hello Time  2, Forward Delay 15, Max Age 20, Txholdcount 1
 Configured           Hello Time  2, Forward Delay 15, Max Age 20, Max Hops 20
 
-Interface          Role         State          Cost       Prio.Nbr    Type       
+Interface          Role         State          Cost       Prio.Nbr    Type""" + "       \n" + """\
 ---------------    --------     ----------     -------    ---------   -----------
-Ethernet4          DESIGNATED   FORWARDING     200        128.25      Auto       
-"""
+Ethernet4          DESIGNATED   FORWARDING     200        128.25      Auto""" + "       \n"
+
 
 class TestShowMst(object):
     class MockApplDb(object):
@@ -312,8 +312,6 @@ class TestShowMst(object):
     def teardown_method(self):
         self._stp_module.connect_to_cfg_db = self._orig_connect_cfg
         self._stp_module.connect_to_appl_db = self._orig_connect_appl
-        self._stp_module.g_stp_appl_db = None
-        self._stp_module.g_stp_cfg_db = None
         self._stp_module.g_stp_mode = ''
 
     def test_show_spanning_tree_mst(self):
@@ -443,6 +441,269 @@ class TestShowMst(object):
         assert result.exit_code == 0
         assert "MST0 (CIST)" in result.output
         assert "MST2   (CIST)" in result.output
+
+    def test_show_spanning_tree_mst_bpdu_guard(self):
+        self.cfg_db.entries[('STP_PORT', 'Ethernet8')] = {'enabled': 'false'}
+        self.cfg_db.entries[('STP_PORT', 'Ethernet12')] = {
+            'enabled': 'true',
+            'bpdu_guard': 'true',
+            'bpdu_guard_do_disable': 'true',
+        }
+        self.cfg_db.entries[('STP_PORT', 'Ethernet16')] = {
+            'enabled': 'true',
+            'bpdu_guard': 'true',
+            'bpdu_guard_do_disable': 'true',
+        }
+        self.appl_db.entries['_STP_PORT_TABLE:Ethernet12'] = {
+            'bpdu_guard_shutdown': 'yes',
+        }
+
+        runner = CliRunner()
+        db = Db()
+        result = runner.invoke(show.cli, ["spanning-tree", "bpdu_guard"], obj=db)
+        assert result.exit_code == 0
+        assert "Shutdown Configured" in result.output
+
+        def port_fields(ifname):
+            line = next(row for row in result.output.splitlines() if row.startswith(ifname))
+            return line.split()
+
+        assert port_fields("Ethernet4") == ["Ethernet4", "No", "NA"]
+        assert port_fields("Ethernet12") == ["Ethernet12", "Yes", "Yes"]
+        assert port_fields("Ethernet16") == ["Ethernet16", "Yes", "No"]
+        assert not any(row.startswith("Ethernet8") for row in result.output.splitlines())
+
+    def test_show_spanning_tree_mst_root_guard(self):
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['root_guard'] = 'true'
+        self.cfg_db.entries[('STP_PORT', 'Ethernet8')] = {
+            'enabled': 'true',
+            'root_guard': 'false',
+        }
+        self.appl_db.entries['_STP_MST_PORT_TABLE:0:Ethernet4']['rem_time'] = '5'
+        self.appl_db.entries['_STP_MST_PORT_TABLE:2:Ethernet4']['rem_time'] = 'bad'
+        self.appl_db.entries['_STP_MST_INST_TABLE:7'] = {}
+
+        runner = CliRunner()
+        db = Db()
+        result = runner.invoke(show.cli, ["spanning-tree", "root_guard"], obj=db)
+        assert result.exit_code == 0
+        assert "VLAN/MST" in result.output
+        line = next(row for row in result.output.splitlines() if row.startswith("Ethernet4"))
+        assert "100" in line
+        assert "Inconsistent state" in line
+        assert not any(row.startswith("Ethernet8") for row in result.output.splitlines())
+
+    def test_show_spanning_tree_mst_instance_interface(self):
+        runner = CliRunner()
+        db = Db()
+        result = runner.invoke(
+            show.cli,
+            ["spanning-tree", "mst", "instance", "0", "interface", "Ethernet4"],
+            obj=db)
+        assert result.exit_code == 0
+        assert "DESIGNATED" in result.output
+        assert "FORWARDING" in result.output
+        assert "Edge" in result.output
+
+        result = runner.invoke(
+            show.cli,
+            ["spanning-tree", "mst", "instance", "0", "interface", "Ethernet", "4"],
+            obj=db)
+        assert result.exit_code == 0
+        assert "Ethernet4" in result.output
+
+        result = runner.invoke(
+            show.cli,
+            ["spanning-tree", "mst", "instance", "0", "interface", "Ethernet99"],
+            obj=db)
+        assert result.exit_code == 0
+        assert "No MST information for instance 0 interface Ethernet99" in result.output
+
+        result = runner.invoke(
+            show.cli,
+            ["spanning-tree", "mst", "instance", "0", "interface", "Eth", "er", "net"],
+            obj=db)
+        assert result.exit_code != 0
+        assert "Invalid interface name" in result.output
+
+    def test_show_spanning_tree_mst_interface_edges(self):
+        runner = CliRunner()
+        db = Db()
+
+        result = runner.invoke(
+            show.cli,
+            ["spanning-tree", "mst", "interface", "Eth", "er", "net"],
+            obj=db)
+        assert result.exit_code != 0
+        assert "Invalid interface name" in result.output
+
+        result = runner.invoke(
+            show.cli, ["spanning-tree", "mst", "interface", "Ethernet99"], obj=db)
+        assert result.exit_code == 0
+        assert "No MST information for interface Ethernet99" in result.output
+
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['bpdu_filter'] = 'enable'
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['link_type'] = 'shared'
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['bpdu_guard'] = 'true'
+        self.appl_db.entries['_STP_PORT_TABLE:Ethernet4'] = {
+            'mst_boundary': 'yes',
+            'mst_boundary_proto': '',
+        }
+        result = runner.invoke(
+            show.cli, ["spanning-tree", "mst", "interface", "Ethernet4"], obj=db)
+        assert result.exit_code == 0
+        assert "Link Type: Shared-Lan" in result.output
+        assert "Bpdu filter: True" in result.output
+        assert "Boundary : boundary" in result.output
+        assert "Bpdu guard:  True" in result.output
+
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['bpdu_filter'] = 'default'
+        self.cfg_db.entries[('STP_PORT', 'Ethernet4')]['link_type'] = ''
+        self.cfg_db.entries[('STP', 'GLOBAL')]['bpdu_filter'] = 'true'
+        result = runner.invoke(
+            show.cli, ["spanning-tree", "mst", "interface", "Ethernet4"], obj=db)
+        assert result.exit_code == 0
+        assert "Link Type: NA" in result.output
+        assert "Bpdu filter: True" in result.output
+
+        cfg = self._build_cfg_db()
+        cfg.entries = {key: value for key, value in cfg.entries.items() if key[0] == 'STP'}
+        self.cfg_db = cfg
+        self.appl_db = self.MockApplDb({})
+        result = runner.invoke(
+            show.cli, ["spanning-tree", "mst", "interface", "Ethernet4"], obj=db)
+        assert result.exit_code == 0
+        assert "No MST instance information available" in result.output
+        result = runner.invoke(show.cli, ["spanning-tree", "mst"], obj=db)
+        assert result.exit_code == 0
+        assert "No MST instance information available" in result.output
+
+    def test_show_spanning_tree_mst_instance_without_ports(self):
+        self.appl_db.entries['_STP_MST_INST_TABLE:5'] = {
+            'bridge_address': '8064b86a97e24e9c',
+            'root_address': '8064b86a97e24e9c',
+            'regional_root_address': '8064b86a97e24e9c',
+            'root_path_cost': '0',
+            'regional_root_cost': '0',
+            'root_max_age': '20',
+            'root_hello_time': '2',
+            'root_forward_delay': '15',
+            'hold_time': '1',
+            'root_port': 'Root',
+            'remaining_hops': '20',
+        }
+        self.appl_db.entries['_STP_MST_INST_TABLE:9'] = {}
+
+        runner = CliRunner()
+        db = Db()
+        result = runner.invoke(
+            show.cli, ["spanning-tree", "mst", "instance", "5"], obj=db)
+        assert result.exit_code == 0
+        assert "MST5" in result.output
+        assert "Ethernet4" not in result.output
+
+        result = runner.invoke(show.cli, ["spanning-tree", "mst"], obj=db)
+        assert result.exit_code == 0
+        assert "MST0 (CIST)" in result.output
+        assert "MST5" in result.output
+        assert "MST9" not in result.output
+
+    def test_show_spanning_tree_mst_rejects_other_modes_and_stopped_docker(self):
+        runner = CliRunner()
+        db = Db()
+        self.cfg_db.entries[('STP', 'GLOBAL')]['mode'] = 'pvst'
+        for cmd in (
+            ["spanning-tree", "mst"],
+            ["spanning-tree", "mst", "detail"],
+            ["spanning-tree", "mst", "instance", "0", "interface", "Ethernet4"],
+        ):
+            result = runner.invoke(show.cli, cmd, obj=db)
+            assert result.exit_code == 0
+            assert "Spanning-tree is not configured in MST mode" in result.output
+
+        self.cfg_db.entries[('STP', 'GLOBAL')]['mode'] = 'rstp'
+        result = runner.invoke(show.cli, ["spanning-tree", "mst"], obj=db)
+        assert result.exit_code == 0
+        assert "Spanning-tree is not configured in MST mode" in result.output
+
+        with patch.object(self._stp_module, 'is_stp_docker_running', return_value=False):
+            result = runner.invoke(show.cli, ["spanning-tree", "mst"], obj=db)
+        assert result.exit_code != 0
+        assert "STP docker is not running" in result.output
+
+        with patch.object(self._stp_module, 'is_stp_docker_running', return_value=False):
+            result = runner.invoke(
+                show.cli.commands["spanning-tree"].commands["bpdu_guard"], [], obj=db)
+            assert result.exit_code == 0
+            result = runner.invoke(
+                show.cli.commands["spanning-tree"].commands["root_guard"], [], obj=db)
+            assert result.exit_code == 0
+
+    def test_mst_helper_branches(self):
+        mod = self._stp_module
+        assert mod.stp_format_dotted_bridge_id(None) == ''
+        assert mod.stp_format_dotted_bridge_id('NA') == 'NA'
+        assert mod.stp_format_dotted_bridge_id('AA.BB') == 'aa.bb'
+        assert mod.stp_format_dotted_bridge_id('ab') == '0000.0000.0000.00ab'
+        assert mod.stp_format_dotted_bridge_id('0123456789abcdefEXTRA') == '0123.4567.89ab.cdef'
+        assert mod.stp_get_mst_instance_id_from_key(('a', '3')) == 3
+        assert mod.stp_get_mst_instance_id_from_key('inst|8') == 8
+        assert mod.stp_compress_vlan_text('abc') == 'none'
+        assert mod.stp_compress_vlan_text('300-100,100,,abc,5,6') == '5-6, 100-300'
+        assert mod.stp_format_mst_role('NA') == 'NA'
+        assert mod.stp_format_mst_role(None) is None
+        assert mod.stp_resolve_interface_name(['Ethernet', '4']) == 'Ethernet4'
+        assert mod.stp_resolve_interface_name(['a', 'b', 'c']) is None
+        assert mod.stp_sort_interfaces(['PortChannel2', 'Ethernet10']) == [
+            'Ethernet10', 'PortChannel2']
+        assert mod.stp_get_mst_root_path_cost(
+            {'root_path_cost': 'x', 'regional_root_cost': None}) == '0'
+
+        cfg = self._build_cfg_db()
+        cfg.entries[('STP_MST_INST', 'nope')] = {}
+        cfg.entries[('STP_MST_INST', 'grp|4')] = {'vlan_list': '9'}
+        cfg.entries[('VLAN', 'Vlan100|x')] = {}
+        cfg.entries[('VLAN', 'Nope')] = {}
+        cfg.entries[('STP_MST_INST', '2')].pop('vlan_list')
+        mod.g_stp_cfg_db = cfg
+        assert mod.stp_get_mst_inst_cfg_entry(None, 0) == {}
+        assert mod.stp_get_mst_inst_cfg_entry(cfg, 99) == {}
+        assert 100 in mod.stp_get_configured_vlan_ids(cfg)
+        assert mod.stp_get_mst_vlan_display(2, {'vlan@': '200,201'}) == '200-201'
+
+        class EmptyAppl(object):
+            APPL_DB = 0
+
+            def keys(self, db, pattern):
+                return []
+
+        ids = mod.stp_get_mst_instance_ids(EmptyAppl())
+        assert ids == [0, 2, 4]
+
+        mod.g_stp_cfg_db = None
+        assert mod.stp_get_stp_port_cfg_entry('Ethernet4') == {}
+        mod.g_stp_cfg_db = cfg
+        cfg.entries[('STP_PORT', 'Ethernet4')]['link_type'] = 'shared'
+        assert mod.stp_get_mst_port_link_type('Ethernet4') == 'Shared-Lan'
+        cfg.entries[('STP_PORT', 'Ethernet4')]['link_type'] = ''
+        assert mod.stp_get_mst_port_link_type('Ethernet4') == 'NA'
+        cfg.entries[('STP_PORT', 'Ethernet4')]['edge_port'] = 'true'
+        assert mod.stp_get_port_edge_port_config('Ethernet4') == 'Y'
+
+        appl = self._build_appl_db()
+        appl.entries['_STP_MST_INST_TABLE:5'] = {}
+        assert mod.stp_get_entry_from_mst_inst_tb(appl, 5) == {}
+        assert mod.stp_get_entry_from_mst_port_tb(appl, 0, 'NoSuch') is None
+
+        mod.g_stp_appl_db = self.MockApplDb({})
+        assert mod.stp_get_mst_instance_port_rows(0) == []
+
+        class WeirdAppl(self.MockApplDb):
+            def keys(self, db, pattern):
+                return ['_STP_MST_PORT_TABLE:not-a-match']
+
+        mod.g_stp_appl_db = WeirdAppl({})
+        assert mod.stp_get_mst_instance_port_rows(0) == []
 
 
 class TestStpContinued(object):

@@ -271,6 +271,7 @@ class TestShowMst(object):
             'desig_root': '0064b86a97e24e9c',
             'desig_reg_root': '0064b86a97e24e9c',
             'desig_bridge': '806480a235f281ec',
+            'desig_port': '32793',
             'role': 'Designated',
         },
         '_STP_MST_PORT_TABLE:2:Ethernet4': {
@@ -336,6 +337,7 @@ class TestShowMst(object):
         result = runner.invoke(show.cli, ["spanning-tree", "mst", "detail"], obj=db)
         assert result.exit_code == 0
         assert "Ethernet4 is DESIGNATED FORWARDING" in result.output
+        assert "port id 25" in result.output
         assert "Bpdu send" in result.output
         assert "Vlans mapped : none" in result.output
 
@@ -480,7 +482,7 @@ class TestShowMst(object):
             'root_guard': 'false',
         }
         self.appl_db.entries['_STP_MST_PORT_TABLE:0:Ethernet4']['rem_time'] = '5'
-        self.appl_db.entries['_STP_MST_PORT_TABLE:2:Ethernet4']['rem_time'] = 'bad'
+        self.appl_db.entries['_STP_MST_PORT_TABLE:2:Ethernet4']['rem_time'] = '6'
         self.appl_db.entries['_STP_MST_INST_TABLE:7'] = {}
 
         runner = CliRunner()
@@ -490,8 +492,14 @@ class TestShowMst(object):
         assert "VLAN/MST" in result.output
         line = next(row for row in result.output.splitlines() if row.startswith("Ethernet4"))
         assert "100" in line
-        assert "Inconsistent state" in line
+        assert "Consistent state" in line
         assert not any(row.startswith("Ethernet8") for row in result.output.splitlines())
+
+        self.appl_db.entries['_STP_MST_PORT_TABLE:0:Ethernet4']['port_state'] = 'ROOT-INC'
+        result = runner.invoke(show.cli, ["spanning-tree", "root_guard"], obj=db)
+        assert result.exit_code == 0
+        line = next(row for row in result.output.splitlines() if row.startswith("Ethernet4"))
+        assert "Inconsistent state" in line
 
     def test_show_spanning_tree_mst_instance_interface(self):
         runner = CliRunner()

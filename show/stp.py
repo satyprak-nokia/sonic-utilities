@@ -515,10 +515,20 @@ def stp_get_mst_port_link_type(ifname):
     return link_type if link_type else 'NA'
 
 
+def stp_mst_port_number(port_id):
+    """Port number from a port id. APPL_DB packs priority in the top 4 bits."""
+    if port_id in ('NA', '', None):
+        return 'NA'
+    try:
+        return str(int(port_id) & 0x0FFF)
+    except (TypeError, ValueError):
+        return port_id
+
+
 def stp_get_mst_port_prio_nbr(port_entry):
     port_number = port_entry.get('port_number', 'NA')
     if port_number in ('NA', '', None):
-        port_number = port_entry.get('desig_port', 'NA')
+        port_number = stp_mst_port_number(port_entry.get('desig_port', 'NA'))
     return "{}.{}".format(port_entry.get('priority', '0'), port_number)
 
 
@@ -608,7 +618,7 @@ def stp_display_mst_instance(instance_id, detail=False):
                 port_entry['desig_cost']))
             click.echo("Designated bridge      Address {}      port id {}".format(
                 stp_format_dotted_bridge_id(port_entry['desig_bridge']),
-                port_entry['desig_port']))
+                stp_mst_port_number(port_entry['desig_port'])))
             click.echo("Timers:  forward transitions {}".format(port_entry['fwd_transitions']))
             click.echo("Bpdu send {}, received {}".format(
                 port_entry['bpdu_sent'], port_entry['bpdu_received']))
@@ -804,12 +814,9 @@ def stp_show_mstp_root_guard():
             inst_entry = stp_get_entry_from_mst_inst_tb(g_stp_appl_db, instance_id)
             if inst_entry:
                 vlan_parts.append(stp_get_mst_vlan_display(instance_id, inst_entry))
-            rem_time = port_entry.get('rem_time', '0')
-            try:
-                if int(rem_time) > 0:
-                    state = 'Inconsistent state'
-            except (TypeError, ValueError):
-                pass
+            # rem_time is rcvdInfoWhile, not the root-guard timer.
+            if port_entry.get('port_state', '').upper() == 'ROOT-INC':
+                state = 'Inconsistent state'
         vlan_display = ', '.join([vlan for vlan in vlan_parts if vlan and vlan != 'none'])
         click.echo("{:<22}{:<30}{}".format(ifname, vlan_display, state))
 
